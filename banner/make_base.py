@@ -4,8 +4,8 @@ walker -> walker turns into Amirali in green -> holds -> dissolves back to the o
 Run this locally, once, whenever the art changes. It needs the two source images, which are NOT committed:
     python3 banner/make_base.py path/to/rings.jpg path/to/me_cut.png
 
-Writes (committed): banner/base/desktop.mp4, banner/base/mobile.mp4, banner/base/still_desktop.png,
-banner/base/still_mobile.png, banner/base/timeline.json.  banner/compose.py then adds the live terminal text.
+Writes (committed): banner/base/{desktop,mobile}{,-light}.mp4, banner/base/still_{desktop,mobile}{,-light}.png
+and banner/base/timeline.json (dark = GitHub dark page #0d1117, -light = white page).  banner/compose.py then adds the live terminal text.
 """
 import json
 import os
@@ -59,21 +59,19 @@ ATLAS = glyph_atlas()
 
 
 def compose(idx, color):
-    """idx: (ROWS, COLS) ramp indices, color: (ROWS, COLS, 3) 0..1 -> RGB frame uint8."""
+    """idx: (ROWS, COLS) ramp indices, color: (ROWS, COLS, 3) 0..1 -> (glyph coverage, per-pixel colour)."""
     g = ATLAS[idx]                                   # R, C, CH, CW
     g = g.transpose(0, 2, 1, 3).reshape(FH, FW)
     col = np.repeat(np.repeat(color, CH, axis=0), CW, axis=1)
-    return g[..., None] * col
+    return g, col
 
 
-def background():
-    y, x = np.mgrid[0:FH, 0:FW]
-    d = np.sqrt(((x - FW * 0.45) / FW) ** 2 + ((y - FH * 0.5) / FH) ** 2)
-    base = np.clip(1 - d * 1.4, 0, 1)
-    return (np.array([2, 3, 4]) + base[..., None] * np.array([7, 9, 13])) / 255.0
-
-
-BG = background()
+# Exact GitHub page colours, so the banner has no visible edge on the profile
+THEME_HEX = {"dark": "#0d1117", "light": "#ffffff"}
+THEMES = {
+    "dark": np.array([13, 17, 23], dtype=np.float32) / 255.0,      # #0d1117
+    "light": np.array([255, 255, 255], dtype=np.float32) / 255.0,  # #ffffff
+}
 
 
 # ---------- orbit ----------
@@ -152,6 +150,9 @@ def face_cells(height_px, cx_px, cy_px):
     a = cv2.warpAffine(src_a, m, (COLS, ROWS), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
     inside = a > 0.45
     sil = cv2.Canny((inside * 255).astype("uint8"), 50, 150) > 0
+    if MODE == "light":
+        # on white paper dense characters read as dark, so hair/beard get dense ink and lit skin stays light
+        v = 0.06 + 0.94 * (1 - np.clip(v, 0, 1)) ** 1.15
     v = np.where(inside, v, 0)
     v = np.maximum(v, sil * 0.75)
     # pick a character that follows the outline's direction: _ / | \
@@ -204,7 +205,10 @@ def flicker(idx):
 
 
 ORBIT0 = orbit_cells(*zoom_box(0.0))
-FACE_FINAL = face_cells(FH * 0.98, CW * 70, FH * 0.51)
+MODE = "dark"                     # which theme frame_raw() is drawing; set by frame()
+FACE_FINAL = {}
+for MODE in ("light", "dark"):
+    FACE_FINAL[MODE] = face_cells(FH * 0.98, CW * 70, FH * 0.51)
 
 
 def _crt_maps():
@@ -222,18 +226,40 @@ def _crt_maps():
 CRT_MX, CRT_MY, CRT_MUL = _crt_maps()
 
 
-def crt(rgb8):
-    """Bloom + scanlines + vignette + slight screen curve."""
-    img = rgb8.astype(np.float32) / 255.0
-    bright = np.clip(img - 0.22, 0, 1)
-    img = img + 0.55 * cv2.GaussianBlur(bright, (0, 0), 5) + 0.35 * cv2.GaussianBlur(bright, (0, 0), 18)
-    img = img * CRT_MUL
-    img = cv2.remap(img, CRT_MX, CRT_MY, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
-    return (np.clip(img, 0, 1) * 255).astype("uint8")
+def render_dark(g, col):
+    """Light emitted on top of GitHub's dark page: bloom + scanlines + vignette + slight curve.
+    All effects act on the light only, so edges and corners fade exactly into the page colour."""
+    light = g[..., None] * col
+    bright = np.clip(light - 0.22, 0, 1)
+    light = light + 0.55 * cv2.GaussianBlur(bright, (0, 0), 5) + 0.35 * cv2.GaussianBlur(bright, (0, 0), 18)
+    light = cv2.remap(light * CRT_MUL, CRT_MX, CRT_MY, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    bg = THEMES["dark"]
+    return bg + np.clip(light, 0, 1) * (1 - bg)
+
+
+def render_light(g, col):
+    """Ink on GitHub's white page: brighter cells print darker and stronger; same curve, no glow."""
+    lum = col @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    strength = np.clip(0.5 + 1.0 * lum, 0, 1.5)                   # faint cells stay faint
+    # same hue, much more saturated, at one fixed ink darkness (white glow -> graphite grey)
+    hsv = cv2.cvtColor(np.clip(col, 0, 1), cv2.COLOR_RGB2HSV)
+    hsv[..., 1] = np.clip(hsv[..., 1] * 2.4, 0, 1)
+    hsv[..., 2] = 0.46
+    ink = cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
+    dark = np.clip(g * strength, 0, 1)[..., None] * (1 - ink)    # how much each pixel darkens the paper
+    dark = cv2.remap(dark * CRT_MUL, CRT_MX, CRT_MY, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    return np.clip(1 - dark, 0, 1)
 
 
 def frame(t):
-    return Image.fromarray(crt(np.asarray(frame_raw(t))))
+    """Both themes of one moment, as full-size PIL images."""
+    global MODE
+    to8 = lambda a: Image.fromarray((np.clip(a, 0, 1) * 255).astype("uint8"))
+    out = {}
+    for MODE, render in (("dark", render_dark), ("light", render_light)):
+        g, col = frame_raw(t)
+        out[MODE] = to8(render(g.astype(np.float32), col.astype(np.float32)))
+    return out
 
 
 def frame_raw(t):
@@ -260,14 +286,14 @@ def frame_raw(t):
             col = np.where(show_face[..., None], green(fv), col)
             idx, col = sparks(idx, col, band)
         idx = flicker(idx)
-        img = BG + compose(idx, col) * (1 - BG)
+        out = compose(idx, col)
     elif t < T_OUT:
-        fv, fa, fe = FACE_FINAL
+        fv, fa, fe = FACE_FINAL[MODE]
         idx = flicker(to_idx(fv, fe))
-        img = BG + compose(idx, green(fv)) * (1 - BG)
+        out = compose(idx, green(fv))
     else:                                                # dissolve back to the full orbit
         m = ease((t - T_OUT) / (T_END - T_OUT))
-        fv, fa, fe = FACE_FINAL
+        fv, fa, fe = FACE_FINAL[MODE]
         v0, c0 = ORBIT0
         show_orbit = NOISE2 < m
         idx = np.where(show_orbit, to_idx(v0), to_idx(fv * (NOISE2 > m), np.where(NOISE2 > m, fe, -1)))
@@ -275,8 +301,8 @@ def frame_raw(t):
         band = (NOISE2 < m) & (NOISE2 > m - 0.14) & ((v0 > 0.08) | fa) & (m < 0.97)
         idx, col = sparks(idx, col, band)
         idx = flicker(idx)
-        img = BG + compose(idx, col) * (1 - BG)
-    return Image.fromarray((np.clip(img, 0, 1) * 255).astype("uint8"))
+        out = compose(idx, col)
+    return out
 
 
 def views(full):
@@ -293,21 +319,30 @@ def encoder(path, w, h):
                              "-crf", "16", "-pix_fmt", "yuv444p", path], stdin=subprocess.PIPE)
 
 
+SUFFIX = {"dark": "", "light": "-light"}
+
+
 def main():
     out = os.path.join(HERE, "base")
     os.makedirs(out, exist_ok=True)
-    pd = encoder(os.path.join(out, "desktop.mp4"), DESKTOP_W, DESKTOP_H)
-    pm = encoder(os.path.join(out, "mobile.mp4"), MOBILE_W, MOBILE_H)
+    enc = {}
+    for th, sfx in SUFFIX.items():
+        enc[th] = (encoder(os.path.join(out, f"desktop{sfx}.mp4"), DESKTOP_W, DESKTOP_H),
+                   encoder(os.path.join(out, f"mobile{sfx}.mp4"), MOBILE_W, MOBILE_H))
     for i in range(int(T_END * FPS)):
-        d, m = views(frame(i / FPS))
-        pd.stdin.write(d.tobytes()); pm.stdin.write(m.tobytes())
-    for p in (pd, pm):
-        p.stdin.close(); p.wait()
-    d, m = views(frame(STILL_T))
-    d.save(os.path.join(out, "still_desktop.png")); m.save(os.path.join(out, "still_mobile.png"))
+        for th, full in frame(i / FPS).items():
+            d, m = views(full)
+            enc[th][0].stdin.write(d.tobytes()); enc[th][1].stdin.write(m.tobytes())
+    for pair in enc.values():
+        for p in pair:
+            p.stdin.close(); p.wait()
+    for th, full in frame(STILL_T).items():
+        d, m = views(full)
+        d.save(os.path.join(out, f"still_desktop{SUFFIX[th]}.png"))
+        m.save(os.path.join(out, f"still_mobile{SUFFIX[th]}.png"))
     timeline = {"fps": FPS, "type_start": T_TYPE, "text_end": T_OUT, "end": T_END, "still_t": STILL_T,
                 "desktop": [DESKTOP_W, DESKTOP_H], "mobile": [MOBILE_W, MOBILE_H],
-                "source_width": FW, "mobile_crop": MOBILE_CROP}
+                "source_width": FW, "mobile_crop": MOBILE_CROP, "themes": THEME_HEX}
     json.dump(timeline, open(os.path.join(out, "timeline.json"), "w"), indent=2)
     print("base written to", out)
 

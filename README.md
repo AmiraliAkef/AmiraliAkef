@@ -1,7 +1,11 @@
 <picture>
+  <source media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="assets/banner-still-mobile-light.png">
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="assets/banner-still-mobile.png">
+  <source media="(prefers-color-scheme: light) and (prefers-reduced-motion: reduce)" srcset="assets/banner-still-light.png">
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/banner-still.png">
+  <source media="(prefers-color-scheme: light) and (max-width: 600px)" srcset="assets/banner-mobile-light.webp">
   <source media="(max-width: 600px)" srcset="assets/banner-mobile.webp">
+  <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.webp">
   <img src="assets/banner.webp" width="100%" alt="Animated ASCII banner: a giant ring of light zooms in on a tiny walker who turns into Amirali, while a terminal types his name and live GitHub stats">
 </picture>
 

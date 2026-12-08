@@ -16,5 +16,9 @@
   "mobile_crop": [
     40,
     1080
-  ]
+  ],
+  "themes": {
+    "dark": "#0d1117",
+    "light": "#ffffff"
+  }
 }

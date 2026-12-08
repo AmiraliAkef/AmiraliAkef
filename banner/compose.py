@@ -4,7 +4,8 @@ Runs every day in GitHub Actions (.github/workflows/banner.yml), and can be run 
     python3 banner/compose.py
 
 Reads   banner/base/*.mp4, banner/base/*.png, banner/base/timeline.json   (made once by make_base.py)
-Writes  assets/banner.webp, assets/banner-mobile.webp, assets/banner-still.png, assets/banner-still-mobile.png
+Writes  assets/banner{,-mobile}{,-light}.webp and assets/banner-still{,-mobile}{,-light}.png
+        (no suffix = GitHub dark theme, -light = GitHub light theme; backgrounds match the page exactly)
         banner/stats.json (last good stats, used if the GitHub API can't be reached)
 Needs   pip install numpy opencv-python-headless pillow
 """
@@ -31,7 +32,13 @@ ASSETS = os.path.join(ROOT, "assets")
 FONT = os.path.join(HERE, "fonts", "DejaVuSansMono.ttf")
 FONT_BOLD = os.path.join(HERE, "fonts", "DejaVuSansMono-Bold.ttf")
 
-DIM, MID, BRIGHT = (60, 140, 80), (90, 220, 120), (175, 255, 195)
+# Per theme: page colour (exact GitHub background), text colours (prompt, body, name), and glow on/off
+THEMES = {
+    "dark": {"suffix": "", "bg": (13, 17, 23), "dim": (60, 140, 80), "mid": (90, 220, 120),
+             "bright": (175, 255, 195), "glow": True},
+    "light": {"suffix": "-light", "bg": (255, 255, 255), "dim": (87, 96, 106), "mid": (26, 127, 55),
+              "bright": (17, 99, 41), "glow": False},
+}
 
 
 # ---------------------------------------------------------------- stats
@@ -83,33 +90,33 @@ def fetch_stats():
 def desktop_lines(s):
     big, small = 46, 32
     return [  # (prompt, text, size, color, y)
-        ("$ ", "whoami", big, MID, 196),
-        ("", NAME, big, BRIGHT, 262),
-        ("", TAGLINE, small, MID, 330),
-        ("", FOCUS, small, MID, 376),
-        ("$ ", "gh stats", small, MID, 446),
-        ("", f"commits (last year)  {s['commits']}", small, MID, 492),
-        ("", f"public repos {s['repos']}   stars {s['stars']}", small, MID, 538),
-        ("", f"latest push  {s['latest']}", small, MID, 584),
-        ("$ ", "", small, MID, 654),
+        ("$ ", "whoami", big, "mid", 196),
+        ("", NAME, big, "bright", 262),
+        ("", TAGLINE, small, "mid", 330),
+        ("", FOCUS, small, "mid", 376),
+        ("$ ", "gh stats", small, "mid", 446),
+        ("", f"commits (last year)  {s['commits']}", small, "mid", 492),
+        ("", f"public repos {s['repos']}   stars {s['stars']}", small, "mid", 538),
+        ("", f"latest push  {s['latest']}", small, "mid", 584),
+        ("$ ", "", small, "mid", 654),
     ], 1110
 
 
 def mobile_lines(s):
     big, small = 54, 38
     return [
-        ("$ ", "whoami", small, MID, 640),
-        ("", NAME, big, BRIGHT, 690),
-        ("", "CS @ York · back-end · AI agents", small, MID, 760),
-        ("", f"{s['commits']} commits/yr · {s['stars']} stars", small, MID, 808),
-        ("", f"latest: {s['latest']}", small, MID, 856),
+        ("$ ", "whoami", small, "mid", 640),
+        ("", NAME, big, "bright", 690),
+        ("", "CS @ York · back-end · AI agents", small, "mid", 760),
+        ("", f"{s['commits']} commits/yr · {s['stars']} stars", small, "mid", 808),
+        ("", f"latest: {s['latest']}", small, "mid", 856),
     ], 70
 
 
-def text_layer(size, scale, x0_src, layout, t_typed, cursor_on):
-    """Draws the typed-so-far terminal text on a black RGB layer of `size`."""
+def text_layer(size, scale, x0_src, layout, t_typed, cursor_on, th):
+    """Draws the typed-so-far terminal text on a transparent RGBA layer of `size`."""
     lines, x_text = layout
-    layer = Image.new("RGB", size)
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
     n = int(t_typed * TYPE_SPEED)
     cursor = None
@@ -123,23 +130,45 @@ def text_layer(size, scale, x0_src, layout, t_typed, cursor_on):
         if shown:
             p = shown[:len(prompt)]
             if p:
-                d.text((x, yy), p, font=font, fill=DIM)
-            d.text((x + d.textlength(p, font=font), yy), shown[len(prompt):], font=font, fill=color)
+                d.text((x, yy), p, font=font, fill=th["dim"])
+            d.text((x + d.textlength(p, font=font), yy), shown[len(prompt):], font=font, fill=th[color])
             cursor = (x + d.textlength(shown, font=font) + 2 * scale, yy, font)
         if n < 0:
             break
     if cursor and cursor_on:
         x, yy, font = cursor
-        d.rectangle((x, yy + 0.15 * font.size, x + 0.55 * font.size, yy + 1.1 * font.size), fill=MID)
+        d.rectangle((x, yy + 0.15 * font.size, x + 0.55 * font.size, yy + 1.1 * font.size), fill=th["mid"])
     return layer
 
 
-def glow(layer):
-    """Bloom so the text glows like the rest of the CRT."""
-    img = np.asarray(layer).astype(np.float32) / 255.0
-    sigma = layer.size[0] / 1920
-    return np.clip(img + 0.6 * cv2.GaussianBlur(img, (0, 0), 5 * sigma + 0.5)
-                   + 0.35 * cv2.GaussianBlur(img, (0, 0), 16 * sigma + 0.5), 0, 1)
+def put_text(img, layer, th, vis):
+    """Dark theme: text adds light with a CRT glow. Light theme: text is printed on top, no glow."""
+    rgba = np.asarray(layer).astype(np.float32) / 255.0
+    a = rgba[..., 3:4] * vis
+    if th["glow"]:
+        light = rgba[..., :3] * rgba[..., 3:4]
+        sigma = layer.size[0] / 1920
+        light = light + 0.6 * cv2.GaussianBlur(light, (0, 0), 5 * sigma + 0.5) \
+            + 0.35 * cv2.GaussianBlur(light, (0, 0), 16 * sigma + 0.5)
+        return np.clip(img + light * vis, 0, 1)
+    return img * (1 - a) + rgba[..., :3] * a
+
+
+def feather(img, th, margin=0.035):
+    """Fade the outer edge into the page colour, so the image has no visible border anywhere."""
+    h, w = img.shape[:2]
+    ramp = lambda n: np.clip(np.minimum(np.arange(n), np.arange(n)[::-1]) / (margin * max(h, w)), 0, 1)
+    m = (ramp(h)[:, None] * ramp(w)[None, :])[..., None] ** 0.8
+    bg = np.array(th["bg"], dtype=np.float32) / 255.0
+    return bg + (img - bg) * m
+
+
+def shade(img, th, k):
+    """Blend the lower part toward the page colour so phone text stays readable over the shirt."""
+    h = img.shape[0]
+    g = np.clip((np.arange(h) / h - 0.6) / 0.15, 0, 1)[:, None, None] * k
+    bg = np.array(th["bg"], dtype=np.float32) / 255.0
+    return img * (1 - g) + bg * g
 
 
 def ease(t):
@@ -148,7 +177,7 @@ def ease(t):
 
 
 # ---------------------------------------------------------------- render
-def render(video, out_path, layout, x0_src, src_w, out_w, tl, shade_bottom):
+def render(video, out_path, layout, x0_src, src_w, out_w, tl, shade_bottom, th):
     cap = cv2.VideoCapture(video)
     fps = tl["fps"]
     frames, i = [], 0
@@ -163,13 +192,12 @@ def render(video, out_path, layout, x0_src, src_w, out_w, tl, shade_bottom):
         scale = w / src_w
         if t >= tl["type_start"] and t < tl["text_end"] + (tl["end"] - tl["text_end"]) / 2:
             vis = 1.0 - ease((t - tl["text_end"]) / ((tl["end"] - tl["text_end"]) / 2))
-            if shade_bottom:                     # darken the lower part so text stays readable over the shirt
-                g = np.clip((np.arange(h) / h - 0.6) / 0.15, 0, 1)[:, None, None]
-                img = img * (1 - 0.75 * g * vis)
+            if shade_bottom:
+                img = shade(img, th, 0.75 * vis)
             cursor_on = int(t * 2.2) % 2 == 0
-            lay = text_layer((w, h), scale, x0_src, layout, t - tl["type_start"], cursor_on)
-            img = np.clip(img + glow(lay) * vis, 0, 1)
-        im = Image.fromarray((img * 255).astype("uint8"))
+            lay = text_layer((w, h), scale, x0_src, layout, t - tl["type_start"], cursor_on, th)
+            img = put_text(img, lay, th, vis)
+        im = Image.fromarray((np.clip(feather(img, th), 0, 1) * 255).astype("uint8"))
         if out_w != w:
             im = im.resize((out_w, round(h * out_w / w)), Image.LANCZOS)
         frames.append(im)
@@ -178,14 +206,13 @@ def render(video, out_path, layout, x0_src, src_w, out_w, tl, shade_bottom):
     print(out_path, os.path.getsize(out_path) // 1024, "KB,", len(frames), "frames")
 
 
-def still(png, out_path, layout, x0_src, src_w, out_w, shade_bottom):
+def still(png, out_path, layout, x0_src, src_w, out_w, shade_bottom, th):
     img = np.asarray(Image.open(png).convert("RGB")).astype(np.float32) / 255.0
     h, w = img.shape[:2]
     if shade_bottom:
-        g = np.clip((np.arange(h) / h - 0.6) / 0.15, 0, 1)[:, None, None]
-        img = img * (1 - 0.75 * g)
-    lay = text_layer((w, h), w / src_w, x0_src, layout, 999, False)
-    im = Image.fromarray((np.clip(img + glow(lay), 0, 1) * 255).astype("uint8"))
+        img = shade(img, th, 0.75)
+    lay = text_layer((w, h), w / src_w, x0_src, layout, 999, False, th)
+    im = Image.fromarray((np.clip(feather(put_text(img, lay, th, 1.0), th), 0, 1) * 255).astype("uint8"))
     if out_w != w:
         im = im.resize((out_w, round(h * out_w / w)), Image.LANCZOS)
     im.save(out_path, optimize=True)
@@ -199,14 +226,16 @@ def main():
     src_w = tl["source_width"]
     mx0, mx1 = tl["mobile_crop"]
     desk, mob = desktop_lines(stats), mobile_lines(stats)
-    still(os.path.join(BASE, "still_desktop.png"), os.path.join(ASSETS, "banner-still.png"),
-          desk, 0, src_w, DESKTOP_OUT_W, False)
-    still(os.path.join(BASE, "still_mobile.png"), os.path.join(ASSETS, "banner-still-mobile.png"),
-          mob, mx0, mx1 - mx0, tl["mobile"][0], True)
-    render(os.path.join(BASE, "desktop.mp4"), os.path.join(ASSETS, "banner.webp"),
-           desk, 0, src_w, DESKTOP_OUT_W, tl, False)
-    render(os.path.join(BASE, "mobile.mp4"), os.path.join(ASSETS, "banner-mobile.webp"),
-           mob, mx0, mx1 - mx0, tl["mobile"][0], tl, True)
+    for th in THEMES.values():
+        x = th["suffix"]
+        still(os.path.join(BASE, f"still_desktop{x}.png"), os.path.join(ASSETS, f"banner-still{x}.png"),
+              desk, 0, src_w, DESKTOP_OUT_W, False, th)
+        still(os.path.join(BASE, f"still_mobile{x}.png"), os.path.join(ASSETS, f"banner-still-mobile{x}.png"),
+              mob, mx0, mx1 - mx0, tl["mobile"][0], True, th)
+        render(os.path.join(BASE, f"desktop{x}.mp4"), os.path.join(ASSETS, f"banner{x}.webp"),
+               desk, 0, src_w, DESKTOP_OUT_W, tl, False, th)
+        render(os.path.join(BASE, f"mobile{x}.mp4"), os.path.join(ASSETS, f"banner-mobile{x}.webp"),
+               mob, mx0, mx1 - mx0, tl["mobile"][0], tl, True, th)
 
 
 if __name__ == "__main__":
