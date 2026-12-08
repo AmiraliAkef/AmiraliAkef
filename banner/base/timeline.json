@@ -1,0 +1,20 @@
+{
+  "fps": 12,
+  "type_start": 8.0,
+  "text_end": 15.5,
+  "end": 16.7,
+  "still_t": 13.0,
+  "desktop": [
+    1000,
+    496
+  ],
+  "mobile": [
+    560,
+    512
+  ],
+  "source_width": 1920,
+  "mobile_crop": [
+    40,
+    1080
+  ]
+}

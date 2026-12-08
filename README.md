@@ -1,3 +1,10 @@
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="assets/banner-still-mobile.png">
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/banner-still.png">
+  <source media="(max-width: 600px)" srcset="assets/banner-mobile.webp">
+  <img src="assets/banner.webp" width="100%" alt="Animated ASCII banner: a giant ring of light zooms in on a tiny walker who turns into Amirali, while a terminal types his name and live GitHub stats">
+</picture>
+
 ### Hi, I'm Amirali 👋
 
 Computer Science student at **York University** (Lassonde) in Toronto and back-end software developer at **[Appli Solutions](https://applisolutions.com)**.
